@@ -1,8 +1,11 @@
 #ifndef ARQ_SIM_ARQ_H
 #define ARQ_SIM_ARQ_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include "Eliott-Gilbert.h"
 
 #define FRAME_PREAMBLE 0x7E
 
@@ -59,6 +62,6 @@ FrameDynamic* create_frame(uint8_t type, uint16_t seq_number, const uint8_t *dat
 
 // Pomocnicza funkcja zwracająca całkowity rozmiar ramki w bajtach
 
-ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, double ber);
+ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, ChannelConfig ch_cfg);
 
 #endif // ARQ_SIM_ARQ_H

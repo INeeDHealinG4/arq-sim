@@ -4,7 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "ARQ.h"
+#include "Eliott-Gilbert.h"
 
-void LoadingAndWriting(size_t L_payload, const char *filename, uint8_t crc_type, double ber);
+void LoadingAndWriting(size_t target_frame_size, const char *filename, uint8_t crc_type, ChannelConfig ch_cfg);
 
 #endif

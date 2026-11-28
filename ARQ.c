@@ -7,6 +7,7 @@
 #include "BSC.h"
 #include "CRC.h"
 #include "DetectionDecoder.h"
+#include "Eliott-Gilbert.h"
 
 FrameDynamic* create_frame(uint8_t type, uint16_t seq_number, const uint8_t *data, uint16_t len, uint8_t crc_type) {
 
@@ -52,7 +53,7 @@ FrameDynamic* create_frame(uint8_t type, uint16_t seq_number, const uint8_t *dat
 
     return f1;
 }
-ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, double ber) {
+ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, ChannelConfig ch_cfg){
     ArqStats stats = {0, 0, 0, 0};
 
     unsigned char *buffer = (unsigned char *)malloc(payload_size);
@@ -64,6 +65,9 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
     size_t bytes_read = 0;
     uint16_t tx_seq = 0;
     uint16_t rx_expected_seq = 0;
+
+
+    GilbertElliottChannel ch=ge_init(ch_cfg);
 
     while ((bytes_read = fread(buffer, 1, payload_size, in_file)) > 0) {
         size_t data_frame_size = get_frame_total_size((uint16_t)bytes_read, crc_type);
@@ -79,8 +83,12 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
 
             stats.frames_sent++;
 
-            // 1. Transmisja ramki z danymi przez kanał BSC
-            bsc(tx_frame, data_frame_size, ber);
+            if (ch_cfg.is_bsc==true) {
+                // 1. Transmisja ramki z danymi przez kanał BSC
+                bsc(tx_frame, data_frame_size, ch_cfg.ber);
+            }else {
+                ge_transmit_bit(&ch, tx_frame, data_frame_size);
+            }
 
             // 2. Odbiór i weryfikacja po stronie odbiornika
             FrameDynamic *response = receiver_process(tx_frame, data_frame_size, &rx_expected_seq, out_file, crc_type);
@@ -93,21 +101,25 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
 
                 size_t resp_size = get_frame_total_size(0, crc_type);
 
-                // 3. Kanał powrotny dla ACK / NACK
-                bsc(response, resp_size, ber);
+                if (ch_cfg.is_bsc) {
+                    bsc(response, resp_size, ch_cfg.ber);
+                } else {
+                    // POPRAWKA: tu musi być response oraz resp_size (wcześniej było tx_frame!)
+                    ge_transmit_bit(&ch, response, resp_size);
+                }
 
                 // 4. Weryfikacja odpowiedzi po stronie nadajnika
                 if (verify_frame(response, crc_type, resp_size) &&
                     response->type == FRAME_TYPE_ACK &&
                     response->seq_number == tx_seq) {
                     ack_received = true;
-                } else {
-                    if (response->type == FRAME_TYPE_ACK) {
-                        stats.corrupted_ack_frames++;
+                    } else {
+                        if (response->type == FRAME_TYPE_ACK) {
+                            stats.corrupted_ack_frames++;
+                        }
+                        printf("  [NADAJNIK] Brak poprawnego ACK dla seq=%u -> retransmisja\n", tx_seq);
+                        stats.retransmissions++;
                     }
-                    printf("  [NADAJNIK] Brak poprawnego ACK dla seq=%u -> retransmisja\n", tx_seq);
-                    stats.retransmissions++;
-                }
 
                 free(response);
             }

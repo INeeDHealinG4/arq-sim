@@ -1,9 +1,11 @@
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include "ARQ.h"
+#include "Eliott-Gilbert.h"
 
-void LoadingAndWriting(size_t target_frame_size, const char *filename, uint8_t crc_type, double ber) {
+void LoadingAndWriting(size_t target_frame_size, const char *filename, uint8_t crc_type, ChannelConfig ch_cfg){
 
     size_t crc_bytes = (crc_type == CRC_TYPE_8) ? 1 : (crc_type == CRC_TYPE_16) ? 2 : 4;
     size_t overhead = sizeof(FrameDynamic) + crc_bytes;
@@ -37,7 +39,7 @@ void LoadingAndWriting(size_t target_frame_size, const char *filename, uint8_t c
     }
 
     // Wywołanie protokołu bezpośrednio z modułu ARQ
-    ArqStats stats = Stop_And_Wait(ReadAnyToBinary, WriteToBinary, payload_size, crc_type, ber);
+    ArqStats stats = Stop_And_Wait(ReadAnyToBinary, WriteToBinary, payload_size, crc_type, ch_cfg);
 
     printf("\nPODSUMOWANIE TRANSMISJI (Stop-and-Wait)\n");
     printf("Wyslane ramki danych:       %zu\n", stats.frames_sent);
