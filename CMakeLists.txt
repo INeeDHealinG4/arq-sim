@@ -17,4 +17,5 @@ add_executable(Arq_sim main.c
         FileLoader.h
         BSC.h
         DetectionDecoder.h
+        Eliott-Gilbert.h
 )
