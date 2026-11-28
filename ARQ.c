@@ -9,7 +9,11 @@
 #include "DetectionDecoder.h"
 
 FrameDynamic* create_frame(uint8_t type, uint16_t seq_number, const uint8_t *data, uint16_t len, uint8_t crc_type) {
-    size_t total_size = get_frame_total_size(len);
+
+    size_t crc_size = get_crc_size(crc_type);
+    size_t header_and_payload_size = sizeof(FrameDynamic) + len;
+    size_t total_size = header_and_payload_size + crc_size;
+
     FrameDynamic *f1 = (FrameDynamic *)malloc(total_size);
     if (f1 == NULL) {
         return NULL;
@@ -19,23 +23,31 @@ FrameDynamic* create_frame(uint8_t type, uint16_t seq_number, const uint8_t *dat
     f1->type = type;
     f1->len = len;
     f1->seq_number = seq_number;
-    f1->CRC = 0; // Zerujemy przed liczeniem CRC z całej ramki
 
     if (data != NULL && len > 0) {
-        memcpy(f1->payload, data, len);
+        memcpy(f1->data, data, len);
     }
 
+    // Wskaźnik dokładnie za polem payload
+    uint8_t *crc_ptr = f1->data + len;
+
     switch (crc_type) {
-        case CRC_TYPE_8:
-            f1->CRC = calculate_crc8((uint8_t *)f1, total_size);
+        case CRC_TYPE_8: {
+            uint8_t crc = calculate_crc8((uint8_t *)f1, header_and_payload_size);
+            memcpy(crc_ptr, &crc, sizeof(crc));
             break;
-        case CRC_TYPE_16:
-            f1->CRC = calculate_crc16((uint8_t *)f1, total_size);
+        }
+        case CRC_TYPE_16: {
+            uint16_t crc = calculate_crc16((uint8_t *)f1, header_and_payload_size);
+            memcpy(crc_ptr, &crc, sizeof(crc));
             break;
+        }
         case CRC_TYPE_32:
-        default:
-            f1->CRC = calculate_crc32((uint8_t *)f1, total_size);
+        default: {
+            uint32_t crc = calculate_crc32((uint8_t *)f1, header_and_payload_size);
+            memcpy(crc_ptr, &crc, sizeof(crc));
             break;
+        }
     }
 
     return f1;
@@ -54,7 +66,7 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
     uint16_t rx_expected_seq = 0;
 
     while ((bytes_read = fread(buffer, 1, payload_size, in_file)) > 0) {
-        size_t data_frame_size = get_frame_total_size((uint16_t)bytes_read);
+        size_t data_frame_size = get_frame_total_size((uint16_t)bytes_read, crc_type);
         bool ack_received = false;
 
         while (!ack_received) {
@@ -79,7 +91,7 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
                     stats.corrupted_data_frames++;
                 }
 
-                size_t resp_size = get_frame_total_size(0);
+                size_t resp_size = get_frame_total_size(0, crc_type);
 
                 // 3. Kanał powrotny dla ACK / NACK
                 bsc(response, resp_size, ber);

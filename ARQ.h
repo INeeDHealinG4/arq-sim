@@ -18,17 +18,35 @@ typedef enum {
     CRC_TYPE_32 = 32
 } CrcType;
 
-#pragma pack(push, 1)
 typedef struct {
-    uint8_t  preamble;   // Preambuła
-    uint8_t  type;       // DATA / ACK / NACK
-    uint16_t len;        // Długość pola payload w bajtach
-    uint16_t seq_number; // Numer ramki
-    uint32_t CRC;        // Obliczona suma kontrolna (dla CRC8/16 starsze bajty to 0)
-    uint8_t  payload[];  // Dynamiczne dane o rozmiarze 'len'
+    size_t frames_sent;
+    size_t frames_valid;
+    size_t frames_corrupted;
+} TransmissionStats;
+
+static inline size_t get_crc_size(uint8_t crc_type) {
+    switch (crc_type) {
+        case CRC_TYPE_8:  return 1;
+        case CRC_TYPE_16: return 2;
+        case CRC_TYPE_32:
+        default:          return 4;
+    }
+}
+
+#pragma pack(push, 1)
+
+typedef struct {
+    uint8_t  preamble;   // 1 B
+    uint8_t  type;       // 1 B (np. typ ramki + info o CRC)
+    uint16_t len;        // 2 B - długość samego payloadu
+    uint16_t seq_number; // 2 B
+    uint8_t  data[];     // najpierw payload (len bajtów), potem CRC (1, 2 lub 4 B)
 } FrameDynamic;
 #pragma pack(pop)
 
+static inline size_t get_frame_total_size(uint16_t payload_len, uint8_t crc_type) {
+    return sizeof(FrameDynamic) + payload_len + get_crc_size(crc_type);
+}
 typedef struct {
     size_t frames_sent;
     size_t retransmissions;
@@ -40,9 +58,6 @@ typedef struct {
 FrameDynamic* create_frame(uint8_t type, uint16_t seq_number, const uint8_t *data, uint16_t len, uint8_t crc_type);
 
 // Pomocnicza funkcja zwracająca całkowity rozmiar ramki w bajtach
-static inline size_t get_frame_total_size(uint16_t payload_len) {
-    return sizeof(FrameDynamic) + payload_len;
-}
 
 ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, double ber);
 

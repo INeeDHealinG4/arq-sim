@@ -7,40 +7,36 @@
 #include "CRC.h"
 
 bool verify_frame(const FrameDynamic *frame, uint8_t crc_type, size_t total_size) {
-    if (frame == NULL || total_size < sizeof(FrameDynamic)) {
+    size_t crc_size = get_crc_size(crc_type);
+    if (frame == NULL || total_size < sizeof(FrameDynamic) + crc_size) {
         return false;
     }
 
-    // Zabezpieczenie przed przekłamaniem pola len w kanale
-    if (sizeof(FrameDynamic) + frame->len != total_size) {
+    size_t header_and_payload_size = sizeof(FrameDynamic) + frame->len;
+    if (header_and_payload_size + crc_size != total_size) {
         return false;
     }
 
-    FrameDynamic *temp_frame = (FrameDynamic *)malloc(total_size);
-    if (temp_frame == NULL) {
-        return false;
-    }
+    const uint8_t *crc_ptr = frame->data + frame->len;
 
-    memcpy(temp_frame, frame, total_size);
-    uint32_t received_crc = temp_frame->CRC;
-    temp_frame->CRC = 0;
-
-    uint32_t calculated_crc = 0;
     switch (crc_type) {
-        case CRC_TYPE_8:
-            calculated_crc = calculate_crc8((uint8_t *)temp_frame, total_size);
-            break;
-        case CRC_TYPE_16:
-            calculated_crc = calculate_crc16((uint8_t *)temp_frame, total_size);
-            break;
+        case CRC_TYPE_8: {
+            uint8_t received_crc = 0;
+            memcpy(&received_crc, crc_ptr, sizeof(received_crc));
+            return calculate_crc8((const uint8_t *)frame, header_and_payload_size) == received_crc;
+        }
+        case CRC_TYPE_16: {
+            uint16_t received_crc = 0;
+            memcpy(&received_crc, crc_ptr, sizeof(received_crc));
+            return calculate_crc16((const uint8_t *)frame, header_and_payload_size) == received_crc;
+        }
         case CRC_TYPE_32:
-        default:
-            calculated_crc = calculate_crc32((uint8_t *)temp_frame, total_size);
-            break;
+        default: {
+            uint32_t received_crc = 0;
+            memcpy(&received_crc, crc_ptr, sizeof(received_crc));
+            return calculate_crc32((const uint8_t *)frame, header_and_payload_size) == received_crc;
+        }
     }
-
-    free(temp_frame);
-    return (calculated_crc == received_crc);
 }
 
 FrameDynamic* receiver_process(const FrameDynamic *incoming, size_t total_size, uint16_t *expected_seq, FILE *out_file, uint8_t crc_type) {
@@ -53,7 +49,7 @@ FrameDynamic* receiver_process(const FrameDynamic *incoming, size_t total_size, 
     // 2. Oczekiwana, poprawna ramka z danymi
     if (incoming->type == FRAME_TYPE_DATA && incoming->seq_number == *expected_seq) {
         if (out_file != NULL && incoming->len > 0) {
-            fwrite(incoming->payload, 1, incoming->len, out_file);
+            fwrite(incoming->data, 1, incoming->len, out_file);
         }
         printf("  [ODBIORNIK] Odebrano poprawnie seq=%u (%u B). Odsylam ACK.\n", incoming->seq_number, incoming->len);
         (*expected_seq)++;

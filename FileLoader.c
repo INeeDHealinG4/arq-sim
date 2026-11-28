@@ -3,7 +3,18 @@
 #include <stdint.h>
 #include "ARQ.h"
 
-void LoadingAndWriting(size_t L_payload, const char *filename, uint8_t crc_type, double ber) {
+void LoadingAndWriting(size_t target_frame_size, const char *filename, uint8_t crc_type, double ber) {
+
+    size_t crc_bytes = (crc_type == CRC_TYPE_8) ? 1 : (crc_type == CRC_TYPE_16) ? 2 : 4;
+    size_t overhead = sizeof(FrameDynamic) + crc_bytes;
+
+    if (target_frame_size <= overhead) {
+        printf("Blad: Docelowy rozmiar ramki (%zu B) jest za maly dla wybranego CRC!\n", target_frame_size);
+        return;
+    }
+
+    size_t payload_size = target_frame_size - overhead;
+
     FILE *ReadAnyToBinary = fopen(filename, "rb");
     if (ReadAnyToBinary == NULL) {
         perror("Blad otwarcia pliku wejściowego");
@@ -14,7 +25,7 @@ void LoadingAndWriting(size_t L_payload, const char *filename, uint8_t crc_type,
     long file_size = ftell(ReadAnyToBinary);
     rewind(ReadAnyToBinary);
 
-    size_t frames = (file_size + L_payload - 1) / L_payload;
+    size_t frames = (file_size + payload_size - 1) / payload_size;
     printf("Rozmiar pliku: %ld bajtow\n", file_size);
     printf("Przewidywana liczba ramek: %zu\n\n", frames);
 
@@ -26,7 +37,7 @@ void LoadingAndWriting(size_t L_payload, const char *filename, uint8_t crc_type,
     }
 
     // Wywołanie protokołu bezpośrednio z modułu ARQ
-    ArqStats stats = Stop_And_Wait(ReadAnyToBinary, WriteToBinary, L_payload, crc_type, ber);
+    ArqStats stats = Stop_And_Wait(ReadAnyToBinary, WriteToBinary, payload_size, crc_type, ber);
 
     printf("\nPODSUMOWANIE TRANSMISJI (Stop-and-Wait)\n");
     printf("Wyslane ramki danych:       %zu\n", stats.frames_sent);
