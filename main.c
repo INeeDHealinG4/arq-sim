@@ -12,7 +12,7 @@ int main(void) {
     printf("Start\n");
 
     //Parametry
-    size_t target_frame_size = 16; //Rozmiar paczki danych w bajtach
+    size_t target_frame_size = 32; //Rozmiar paczki danych w bajtach
     const char *input_file = "dane.bin"; //Nazwa pliku wejściowego
     uint8_t crc_type = 16; //Wybór typu CRC
     double ber = 0.0001; //szans na błąd w kanale BSC
@@ -21,8 +21,10 @@ int main(void) {
     double r=0.05;
     double k=1e-4;
     double h=0.7;
+    size_t windowsize=4;
+    ChannelConfig ch_cfg=create_channel_config(isbsc, ber,p,r,k,h, windowsize);
 
-    LoadingAndWriting(target_frame_size, input_file, crc_type, ber,isbsc);
+    LoadingAndWriting(target_frame_size, input_file, crc_type, ch_cfg);
 
 
     return 0;
@@ -31,24 +33,3 @@ int main(void) {
 // $bytes = New-Object byte[] (500 * 1024); (New-Object Random).NextBytes($bytes); [IO.File]::WriteAllBytes("dane.bin", $bytes)
 
 //ta komenda w terminalu generuje nowy plik o nazwie dane.bin (zeby zadzialalo, to trzeba wrzucic do folderu "cmake-build-debug")
-
-
-
-//     GilbertElliottChannel ch;
-//     // p = 0.001, r = 0.05 (średnia paczka 20 bitów), k = 1e-5, h = 0.7 (30% błędów w stanie B)
-//     ge_init(&ch, 0.001, 0.05, 1e-5, 0.7);
-//
-//     const size_t N = 1000000;
-//     size_t errors = 0;
-//
-//     for (size_t i = 0; i < N; i++) {
-//         uint8_t tx = 0;
-//         uint8_t rx = ge_transmit_bit(&ch, tx);
-//         if (rx != tx) {
-//             errors++;
-//         }
-//     }
-//
-//     printf("Zmierzony BER: %.6f\n", (double)errors / (double)N);
-//     return 0;
-// }
