@@ -104,7 +104,6 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
                 if (ch_cfg.is_bsc) {
                     bsc(response, resp_size, ch_cfg.ber);
                 } else {
-                    // POPRAWKA: tu musi być response oraz resp_size (wcześniej było tx_frame!)
                     ge_transmit_bit(&ch, response, resp_size);
                 }
 
@@ -129,5 +128,111 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
     }
 
     free(buffer);
+    return stats;
+}
+
+ ArqStats Go_Back_N(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, ChannelConfig ch_cfg) {
+    ArqStats stats = {0, 0, 0, 0};
+size_t window_size = ch_cfg.windowsize;
+    // Bufor cykliczny okna nadajnika (przechowuje surowe dane na wypadek retransmisji)
+    uint8_t **win_buf = malloc(window_size * sizeof(uint8_t *));
+    uint16_t *win_len = malloc(window_size * sizeof(uint16_t));
+    for (size_t i = 0; i < window_size; i++) {
+        win_buf[i] = malloc(payload_size);
+    }
+
+    GilbertElliottChannel ch = ge_init(ch_cfg);
+
+    uint16_t base = 0;            // Najstarsza niepotwierdzona ramka w oknie
+    uint16_t next_seq = 0;        // Kolejny numer sekwencyjny do wysłania
+    uint16_t highest_read = 0;    // Ile ramek wczytano już z pliku do bufora
+    uint16_t rx_expected_seq = 0; // Czego oczekuje odbiornik
+    bool eof_reached = false;
+
+    // Timer dla najstarszej ramki (base) liczony w taktach pętli
+    size_t timer = 0;
+    const size_t TIMEOUT_TICKS = window_size + 2;
+
+    while (!eof_reached || base < highest_read) {
+        // 1. Jeśli okno nie jest pełne, wczytaj z pliku (jeśli potrzeba) i wyślij JEDNĄ ramkę
+        if ((next_seq - base) < window_size) {
+            // Jeśli next_seq to nowa ramka (nie retransmisja), doczytaj ją z pliku do bufora okna
+            if (next_seq == highest_read && !eof_reached) {
+                size_t slot = next_seq % window_size;
+                size_t bytes = fread(win_buf[slot], 1, payload_size, in_file);
+                if (bytes == 0) {
+                    eof_reached = true;
+                } else {
+                    win_len[slot] = (uint16_t)bytes;
+                    highest_read++;
+                }
+            }
+
+            // Wyślij ramkę next_seq, o ile jest gotowa w buforze
+            if (next_seq < highest_read) {
+                size_t slot = next_seq % window_size;
+                size_t frame_size = get_frame_total_size(win_len[slot], crc_type);
+                FrameDynamic *tx_frame = create_frame(FRAME_TYPE_DATA, next_seq, win_buf[slot], win_len[slot], crc_type);
+
+                stats.frames_sent++;
+
+                if (ch_cfg.is_bsc) {
+                    bsc(tx_frame, frame_size, ch_cfg.ber);
+                } else {
+                    ge_transmit_bit(&ch, tx_frame, frame_size);
+                }
+
+                // Odbiornik przetwarza ramkę i generuje odpowiedź
+                FrameDynamic *response = receiver_process(tx_frame, frame_size, &rx_expected_seq, out_file, crc_type);
+                free(tx_frame);
+
+                if (response != NULL) {
+                    if (response->type == FRAME_TYPE_NACK) {
+                        stats.corrupted_data_frames++;
+                    }
+
+                    size_t resp_size = get_frame_total_size(0, crc_type);
+                    if (ch_cfg.is_bsc) {
+                        bsc(response, resp_size, ch_cfg.ber);
+                    } else {
+                        ge_transmit_bit(&ch, response, resp_size);
+                    }
+
+                    // Odbiór potwierdzenia: przesuwamy okno (base) i resetujemy timer
+                    if (verify_frame(response, crc_type, resp_size) &&
+                        response->type == FRAME_TYPE_ACK &&
+                        response->seq_number >= base) {
+                        base = response->seq_number + 1;
+                        timer = 0; // Nowa ramka na początku okna -> zerujemy timer
+                    } else if (response->type == FRAME_TYPE_ACK) {
+                        stats.corrupted_ack_frames++;
+                    }
+
+                    free(response);
+                }
+
+                // Start timera, jeśli wysłaliśmy pierwszą niepotwierdzoną ramkę
+                if (base == next_seq) {
+                    timer = 0;
+                }
+                next_seq++;
+            }
+        }
+
+        // 2. Zwiększ licznik czasu dla najstarszej niepotwierdzonej ramki (base)
+        if (base < next_seq) {
+            timer++;
+            // TIMEOUT -> GO-BACK-N! Cofamy next_seq do base i zaczynamy słać od nowa
+            if (timer >= TIMEOUT_TICKS) {
+                stats.retransmissions += (next_seq - base);
+                next_seq = base;
+                timer = 0;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < window_size; i++) free(win_buf[i]);
+    free(win_buf);
+    free(win_len);
     return stats;
 }
