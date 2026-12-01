@@ -49,3 +49,14 @@ void ge_transmit_bit(GilbertElliottChannel *ch, void *Frame, size_t frame_size) 
         }
     }
 }
+ChannelConfig create_channel_config(bool is_bsc, double ber, double p, double r, double k, double h, size_t windowsize) {
+    return (ChannelConfig){
+        .is_bsc = is_bsc,
+        .ber = ber,
+        .p = p,
+        .r = r,
+        .k = k,
+        .h = h,
+        .windowsize = windowsize
+    };
+}
