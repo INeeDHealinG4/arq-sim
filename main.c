@@ -13,7 +13,7 @@ int main(void) {
 
     //Parametry
     size_t target_frame_size = 32; //Rozmiar paczki danych w bajtach
-    const char *input_file = "dane.bin"; //Nazwa pliku wejściowego
+    const char *input_file = "test.bin"; //Nazwa pliku wejściowego
     uint8_t crc_type = 16; //Wybór typu CRC
     double ber = 0.0001; //szans na błąd w kanale BSC
     bool isbsc=false; //jesli bsc jest false, to korzystamy z gilberta-eliotta

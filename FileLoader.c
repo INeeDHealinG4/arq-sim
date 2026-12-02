@@ -40,9 +40,12 @@ void LoadingAndWriting(size_t target_frame_size, const char *filename, uint8_t c
 
     // Wywołanie protokołu bezpośrednio z modułu ARQ
     //ArqStats stats = Stop_And_Wait(ReadAnyToBinary, WriteToBinary, payload_size, crc_type, ch_cfg);
-    ArqStats stats = Go_Back_N(ReadAnyToBinary, WriteToBinary, payload_size, crc_type, ch_cfg);
+    //ArqStats stats = Go_Back_N(ReadAnyToBinary, WriteToBinary, payload_size, crc_type, ch_cfg);
 
-    printf("\nPODSUMOWANIE TRANSMISJI (Stop-and-Wait)\n");
+    //Wywołanie Selective Repeat
+    ArqStats stats = Selective_Repeat(ReadAnyToBinary, WriteToBinary, payload_size, ch_cfg.windowsize, crc_type, ch_cfg);
+
+    printf("\nPODSUMOWANIE TRANSMISJI\n");
     printf("Wyslane ramki danych:       %zu\n", stats.frames_sent);
     printf("Retransmisje:               %zu\n", stats.retransmissions);
     printf("Uszkodzone ramki DATA:      %zu\n", stats.corrupted_data_frames);

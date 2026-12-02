@@ -65,4 +65,6 @@ FrameDynamic* create_frame(uint8_t type, uint16_t seq_number, const uint8_t *dat
 ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, ChannelConfig ch_cfg);
 ArqStats Go_Back_N(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type,ChannelConfig ch_cfg);
 
+ArqStats Selective_Repeat(FILE *in_file, FILE *out_file, size_t payload_size, size_t window_size, uint8_t crc_type, ChannelConfig ch_cfg);
+
 #endif // ARQ_SIM_ARQ_H

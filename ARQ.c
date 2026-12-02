@@ -131,6 +131,105 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
     return stats;
 }
 
+ArqStats Selective_Repeat(FILE *in_file, FILE *out_file, size_t payload_size,
+                          size_t window_size, uint8_t crc_type, ChannelConfig ch_cfg) {
+    ArqStats stats = {0, 0, 0, 0};
+    if (in_file == NULL || payload_size == 0) return stats;
+
+    size_t win = (window_size == 0) ? 1 : window_size;
+
+    uint8_t *win_buf = malloc(win * payload_size);
+    uint16_t *win_len = malloc(win * sizeof(uint16_t));
+    bool *acked = malloc(win * sizeof(bool));
+    if (!win_buf || !win_len || !acked) {
+        free(win_buf);
+        free(win_len);
+        free(acked);
+        return stats;
+    }
+
+    GilbertElliottChannel ch = ge_init(ch_cfg);
+    uint16_t base_seq = 0;
+    size_t resp_size = get_frame_total_size(0, crc_type);
+
+    while (1) {
+        size_t count = 0;
+        for (size_t i = 0; i < win; i++) {
+            uint8_t *slot = win_buf + i * payload_size;
+            size_t bytes = fread(slot, 1, payload_size, in_file);
+            if (bytes == 0) break;
+            win_len[i] = (uint16_t)bytes;
+            acked[i] = false;
+            count++;
+        }
+        if (count == 0) break;
+
+        bool all_acked = false;
+        while (!all_acked) {
+            all_acked = true;
+
+            for (size_t i = 0; i < count; i++) {
+                if (acked[i]) continue;
+
+                uint8_t *slot = win_buf + i * payload_size;
+                uint16_t cur_seq = base_seq + (uint16_t)i;
+                size_t fsize = get_frame_total_size(win_len[i], crc_type);
+                FrameDynamic *tx = create_frame(FRAME_TYPE_DATA, cur_seq, slot, win_len[i], crc_type);
+                if (!tx) continue;
+
+                stats.frames_sent++;
+                if (ch_cfg.is_bsc) bsc(tx, fsize, ch_cfg.ber);
+                else ge_transmit_bit(&ch, tx, fsize);
+
+                bool data_ok = verify_frame(tx, crc_type, fsize) &&
+                               tx->type == FRAME_TYPE_DATA &&
+                               tx->seq_number == cur_seq;
+                free(tx);
+
+                FrameDynamic *resp = create_frame(data_ok ? FRAME_TYPE_ACK : FRAME_TYPE_NACK,
+                                                  cur_seq, NULL, 0, crc_type);
+                if (!data_ok) {
+                    stats.corrupted_data_frames++;
+                    printf("  [ODBIORNIK SR] Blad CRC! Odsylam NACK dla seq=%u\n", cur_seq);
+                } else {
+                    printf("  [ODBIORNIK SR] Odebrano poprawnie seq=%u (%u B). Odsylam ACK.\n",
+                           cur_seq, win_len[i]);
+                }
+
+                if (resp) {
+                    if (ch_cfg.is_bsc) bsc(resp, resp_size, ch_cfg.ber);
+                    else ge_transmit_bit(&ch, resp, resp_size);
+
+                    bool resp_ok = verify_frame(resp, crc_type, resp_size);
+                    if (resp_ok && resp->type == FRAME_TYPE_ACK && resp->seq_number == cur_seq) {
+                        acked[i] = true;
+                    } else {
+                        if (data_ok && !resp_ok) {
+                            stats.corrupted_ack_frames++;
+                        }
+                        printf("  [NADAJNIK SR] Brak poprawnego ACK dla seq=%u -> retransmisja\n", cur_seq);
+                        stats.retransmissions++;
+                        all_acked = false;
+                    }
+                    free(resp);
+                }
+            }
+        }
+
+        for (size_t i = 0; i < count; i++) {
+            if (out_file && win_len[i] > 0) {
+                fwrite(win_buf + i * payload_size, 1, win_len[i], out_file);
+            }
+        }
+        base_seq += (uint16_t)count;
+    }
+
+    free(win_buf);
+    free(win_len);
+    free(acked);
+    return stats;
+}
+
  ArqStats Go_Back_N(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, ChannelConfig ch_cfg) {
     ArqStats stats = {0, 0, 0, 0};
 size_t window_size = ch_cfg.windowsize;
