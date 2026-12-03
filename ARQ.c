@@ -335,3 +335,64 @@ size_t window_size = ch_cfg.windowsize;
     free(win_len);
     return stats;
 }
+
+TransmissionStats compare_files_by_frames(FILE *in_file, FILE *out_file, size_t payload_size) {
+    TransmissionStats stats = {0, 0, 0,0};
+
+    if (in_file == NULL || out_file == NULL || payload_size == 0) {
+        return stats;
+    }
+
+    // Ustawiamy wskaźniki na początek plików na wypadek, gdyby były wcześniej używane
+    rewind(in_file);
+    rewind(out_file);
+
+    uint8_t *buf_in = (uint8_t *)malloc(payload_size);
+    uint8_t *buf_out = (uint8_t *)malloc(payload_size);
+    if (buf_in == NULL || buf_out == NULL) {
+        free(buf_in);
+        free(buf_out);
+        return stats;
+    }
+
+    while (1) {
+        size_t read_in = fread(buf_in, 1, payload_size, in_file);
+        size_t read_out = fread(buf_out, 1, payload_size, out_file);
+
+        if (read_in == 0 && read_out == 0) {
+            break;
+        }
+
+        stats.frames_sent++;
+        bool frame_corrupted = false;
+
+        if (read_in != read_out) {
+            frame_corrupted = true;
+        } else {
+            for (size_t i = 0; i < read_in; i++) {
+                uint8_t diff = buf_in[i] ^ buf_out[i];
+                if (diff != 0) {
+                    for (int bit = 0; bit < 8; bit++) {
+                        if (diff & (1 << bit)) {
+                            frame_corrupted = true;
+                            break;
+                        }
+                    }
+                }
+                if (frame_corrupted) {
+                    break;
+                }
+            }
+        }
+
+        if (frame_corrupted) {
+            stats.frames_corrupted++;
+        } else {
+            stats.frames_valid++;
+        }
+    }
+
+    free(buf_in);
+    free(buf_out);
+    return stats;
+}

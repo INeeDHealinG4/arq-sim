@@ -31,25 +31,33 @@ void LoadingAndWriting(size_t target_frame_size, const char *filename, uint8_t c
     printf("Rozmiar pliku: %ld bajtow\n", file_size);
     printf("Przewidywana liczba ramek: %zu\n\n", frames);
 
-    FILE *WriteToBinary = fopen("wyjscie.txt", "wb");
+    FILE *WriteToBinary = fopen("wyjscie.bin", "wb+");
     if (WriteToBinary == NULL) {
         perror("Blad tworzenia pliku wyjsciowego");
         fclose(ReadAnyToBinary);
         return;
     }
 
-    // Wywołanie protokołu bezpośrednio z modułu ARQ
+
     //ArqStats stats = Stop_And_Wait(ReadAnyToBinary, WriteToBinary, payload_size, crc_type, ch_cfg);
     //ArqStats stats = Go_Back_N(ReadAnyToBinary, WriteToBinary, payload_size, crc_type, ch_cfg);
 
     //Wywołanie Selective Repeat
     ArqStats stats = Selective_Repeat(ReadAnyToBinary, WriteToBinary, payload_size, ch_cfg.windowsize, crc_type, ch_cfg);
 
+    // Porównanie plików bit po bicie z podziałem na ramki o długości payload_size
+    TransmissionStats file_stats = compare_files_by_frames(ReadAnyToBinary, WriteToBinary, payload_size);
+
     printf("\nPODSUMOWANIE TRANSMISJI\n");
     printf("Wyslane ramki danych:       %zu\n", stats.frames_sent);
     printf("Retransmisje:               %zu\n", stats.retransmissions);
     printf("Uszkodzone ramki DATA:      %zu\n", stats.corrupted_data_frames);
     printf("Uszkodzone ramki ACK:       %zu\n", stats.corrupted_ack_frames);
+
+    printf("\nWERYFIKACJA PLIKU WYJSCIOWEGO\n");
+    printf("Porownane ramki (payload):  %zu\n", file_stats.frames_sent);
+    printf("Poprawne ramki:             %zu\n", file_stats.frames_valid);
+    printf("Bledne ramki (niewykryte):  %zu\n", file_stats.frames_corrupted);
 
     fclose(ReadAnyToBinary);
     fclose(WriteToBinary);

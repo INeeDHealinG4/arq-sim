@@ -25,6 +25,7 @@ typedef struct {
     size_t frames_sent;
     size_t frames_valid;
     size_t frames_corrupted;
+    size_t undetected_corrupted_frames;
 } TransmissionStats;
 
 static inline size_t get_crc_size(uint8_t crc_type) {
@@ -59,7 +60,7 @@ typedef struct {
 
 // Tworzy ramkę w pamięci, kopiuje dane i oblicza CRC z całej ramki
 FrameDynamic* create_frame(uint8_t type, uint16_t seq_number, const uint8_t *data, uint16_t len, uint8_t crc_type);
-
+TransmissionStats compare_files_by_frames(FILE *in_file, FILE *out_file, size_t payload_size);
 // Pomocnicza funkcja zwracająca całkowity rozmiar ramki w bajtach
 
 ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, ChannelConfig ch_cfg);

@@ -13,8 +13,8 @@ int main(void) {
 
     //Parametry
     size_t target_frame_size = 32; //Rozmiar paczki danych w bajtach
-    const char *input_file = "test.bin"; //Nazwa pliku wejściowego
-    uint8_t crc_type = 16; //Wybór typu CRC
+    const char *input_file = "dane.bin"; //Nazwa pliku wejściowego
+    uint8_t crc_type = 8; //Wybór typu CRC
     double ber = 0.0001; //szans na błąd w kanale BSC
     bool isbsc=false; //jesli bsc jest false, to korzystamy z gilberta-eliotta
     double p= 0.001;
@@ -25,8 +25,6 @@ int main(void) {
     ChannelConfig ch_cfg=create_channel_config(isbsc, ber,p,r,k,h, windowsize);
 
     LoadingAndWriting(target_frame_size, input_file, crc_type, ch_cfg);
-
-
     return 0;
 }
 

@@ -49,6 +49,12 @@ void ge_transmit_bit(GilbertElliottChannel *ch, void *Frame, size_t frame_size) 
         }
     }
 }
+
+// p - prawdopodobieństwo przejścia G -> B (wybuch zakłócenia; średni odstęp = 1/p bitów)
+// r - prawdopodobieństwo powrotu B -> G (ustąpienie zakłócenia; średnia długość paczki = 1/r bitów)
+// k - prawdopodobieństwo błędu bitowego w stanie dobrym (STATE_G)
+// h - prawdopodobieństwo poprawnego odbioru w stanie złym (STATE_B); błąd = 1 - h
+
 ChannelConfig create_channel_config(bool is_bsc, double ber, double p, double r, double k, double h, size_t windowsize) {
     return (ChannelConfig){
         .is_bsc = is_bsc,
