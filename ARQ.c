@@ -1,4 +1,3 @@
-#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,6 +123,14 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
             }
         }
 
+        // Falszywy ACK (przeklamanie przeszlo CRC): nadajnik idzie dalej, a odbiornik
+        // nie ma tej ramki. Zapisujemy zera i synchronizujemy, zeby nie zawiesic symulacji.
+        if (rx_expected_seq == tx_seq) {
+            memset(buffer, 0, bytes_read);
+            if (out_file) fwrite(buffer, 1, bytes_read, out_file);
+            rx_expected_seq++;
+        }
+
         tx_seq++;
     }
 
@@ -134,117 +141,182 @@ ArqStats Stop_And_Wait(FILE *in_file, FILE *out_file, size_t payload_size, uint8
 ArqStats Selective_Repeat(FILE *in_file, FILE *out_file, size_t payload_size,
                           size_t window_size, uint8_t crc_type, ChannelConfig ch_cfg) {
     ArqStats stats = {0, 0, 0, 0};
-    if (in_file == NULL || payload_size == 0) return stats;
+    if (in_file == NULL || payload_size == 0 || payload_size > UINT16_MAX) return stats;
 
+    // Okno SR musi byc mniejsze niz polowa przestrzeni numerow sekwencyjnych
     size_t win = (window_size == 0) ? 1 : window_size;
+    if (win > 32767) win = 32767;
 
-    uint8_t *win_buf = malloc(win * payload_size);
-    uint16_t *win_len = malloc(win * sizeof(uint16_t));
+    // Bufory nadajnika
+    uint8_t *tx_buf = malloc(win * payload_size);
+    uint16_t *tx_len = malloc(win * sizeof(uint16_t));
     bool *acked = malloc(win * sizeof(bool));
-    if (!win_buf || !win_len || !acked) {
-        free(win_buf);
-        free(win_len);
-        free(acked);
-        return stats;
+    // Bufory odbiornika (osobne - odbiornik widzi tylko to, co przyszlo z kanalu)
+    uint8_t *rx_buf = malloc(win * payload_size);
+    uint16_t *rx_len = malloc(win * sizeof(uint16_t));
+    bool *rx_got = calloc(win, sizeof(bool));
+    if (!tx_buf || !tx_len || !acked || !rx_buf || !rx_len || !rx_got) {
+        printf("Blad alokacji buforow w Selective_Repeat\n");
+        goto cleanup;
     }
 
     GilbertElliottChannel ch = ge_init(ch_cfg);
-    uint16_t base_seq = 0;
     size_t resp_size = get_frame_total_size(0, crc_type);
 
+    // Liczniki ramek sa pelne (size_t); w ramce leci tylko 16 mlodszych bitow.
+    // Sloty buforow liczymy z licznikow pelnych, wiec przepelnienie uint16 nie szkodzi.
+    size_t tx_base = 0;   // najstarsza niepotwierdzona ramka
+    size_t tx_next = 0;   // pierwsza ramka jeszcze niewczytana z pliku
+    size_t rx_base = 0;   // najstarsza ramka, na ktora czeka odbiornik
+    bool eof_reached = false;
+
     while (1) {
-        size_t count = 0;
-        for (size_t i = 0; i < win; i++) {
-            uint8_t *slot = win_buf + i * payload_size;
-            size_t bytes = fread(slot, 1, payload_size, in_file);
-            if (bytes == 0) break;
-            win_len[i] = (uint16_t)bytes;
-            acked[i] = false;
-            count++;
+        // 1. Dopelnij okno nadajnika nowymi danymi z pliku
+        while (!eof_reached && tx_next - tx_base < win) {
+            size_t s = tx_next % win;
+            size_t bytes = fread(tx_buf + s * payload_size, 1, payload_size, in_file);
+            if (bytes == 0) {
+                eof_reached = true;
+                break;
+            }
+            tx_len[s] = (uint16_t)bytes;
+            acked[s] = false;
+            tx_next++;
         }
-        if (count == 0) break;
+        if (tx_base == tx_next) break;   // wszystko wyslane i potwierdzone
 
-        bool all_acked = false;
-        while (!all_acked) {
-            all_acked = true;
+        // 2. Wyslij (lub ponow) kazda niepotwierdzona ramke z okna
+        for (size_t n = tx_base; n < tx_next; n++) {
+            size_t s = n % win;
+            if (acked[s]) continue;
 
-            for (size_t i = 0; i < count; i++) {
-                if (acked[i]) continue;
+            uint16_t cur_seq = (uint16_t)n;
+            size_t fsize = get_frame_total_size(tx_len[s], crc_type);
+            FrameDynamic *tx = create_frame(FRAME_TYPE_DATA, cur_seq,
+                                            tx_buf + s * payload_size, tx_len[s], crc_type);
+            if (!tx) {
+                printf("Blad alokacji ramki nr %u\n", cur_seq);
+                goto cleanup;
+            }
 
-                uint8_t *slot = win_buf + i * payload_size;
-                uint16_t cur_seq = base_seq + (uint16_t)i;
-                size_t fsize = get_frame_total_size(win_len[i], crc_type);
-                FrameDynamic *tx = create_frame(FRAME_TYPE_DATA, cur_seq, slot, win_len[i], crc_type);
-                if (!tx) continue;
+            stats.frames_sent++;
+            if (ch_cfg.is_bsc) bsc(tx, fsize, ch_cfg.ber);
+            else ge_transmit_bit(&ch, tx, fsize);
 
-                stats.frames_sent++;
-                if (ch_cfg.is_bsc) bsc(tx, fsize, ch_cfg.ber);
-                else ge_transmit_bit(&ch, tx, fsize);
+            // ---------------- ODBIORNIK ----------------
+            FrameDynamic *resp = NULL;
 
-                bool data_ok = verify_frame(tx, crc_type, fsize) &&
-                               tx->type == FRAME_TYPE_DATA &&
-                               tx->seq_number == cur_seq;
-                free(tx);
+            if (!verify_frame(tx, crc_type, fsize)) {
+                stats.corrupted_data_frames++;
+                printf("  [ODBIORNIK SR] Blad CRC! Odsylam NACK (czekam na seq=%u)\n",
+                       (uint16_t)rx_base);
+                resp = create_frame(FRAME_TYPE_NACK, (uint16_t)rx_base, NULL, 0, crc_type);
+            } else if (tx->type == FRAME_TYPE_DATA && tx->len <= payload_size) {
+                // odleglosc od poczatku okna odbiornika, modulo 65536
+                uint16_t offset = (uint16_t)(tx->seq_number - (uint16_t)rx_base);
+                uint16_t behind = (uint16_t)((uint16_t)rx_base - tx->seq_number);
 
-                FrameDynamic *resp = create_frame(data_ok ? FRAME_TYPE_ACK : FRAME_TYPE_NACK,
-                                                  cur_seq, NULL, 0, crc_type);
-                if (!data_ok) {
-                    stats.corrupted_data_frames++;
-                    printf("  [ODBIORNIK SR] Blad CRC! Odsylam NACK dla seq=%u\n", cur_seq);
-                } else {
-                    printf("  [ODBIORNIK SR] Odebrano poprawnie seq=%u (%u B). Odsylam ACK.\n",
-                           cur_seq, win_len[i]);
-                }
-
-                if (resp) {
-                    if (ch_cfg.is_bsc) bsc(resp, resp_size, ch_cfg.ber);
-                    else ge_transmit_bit(&ch, resp, resp_size);
-
-                    bool resp_ok = verify_frame(resp, crc_type, resp_size);
-                    if (resp_ok && resp->type == FRAME_TYPE_ACK && resp->seq_number == cur_seq) {
-                        acked[i] = true;
-                    } else {
-                        if (data_ok && !resp_ok) {
-                            stats.corrupted_ack_frames++;
-                        }
-                        printf("  [NADAJNIK SR] Brak poprawnego ACK dla seq=%u -> retransmisja\n", cur_seq);
-                        stats.retransmissions++;
-                        all_acked = false;
+                if (offset < win) {
+                    size_t r = (rx_base + offset) % win;
+                    if (!rx_got[r]) {
+                        memcpy(rx_buf + r * payload_size, tx->data, tx->len);
+                        rx_len[r] = tx->len;
+                        rx_got[r] = true;
                     }
-                    free(resp);
+                    printf("  [ODBIORNIK SR] Odebrano seq=%u (%u B). Odsylam ACK.\n",
+                           tx->seq_number, tx->len);
+                    resp = create_frame(FRAME_TYPE_ACK, tx->seq_number, NULL, 0, crc_type);
+
+                    // Oddaj do pliku ciagly fragment od poczatku okna
+                    while (rx_got[rx_base % win]) {
+                        size_t h = rx_base % win;
+                        if (out_file) fwrite(rx_buf + h * payload_size, 1, rx_len[h], out_file);
+                        rx_got[h] = false;
+                        rx_base++;
+                    }
+                } else if (behind >= 1 && behind <= win) {
+                    // Duplikat (poprzedni ACK zaginal) - tylko ponawiamy ACK
+                    printf("  [ODBIORNIK SR] Duplikat seq=%u. Ponawiam ACK.\n", tx->seq_number);
+                    resp = create_frame(FRAME_TYPE_ACK, tx->seq_number, NULL, 0, crc_type);
                 }
+            }
+            free(tx);
+
+            // ---------------- NADAJNIK ----------------
+            if (resp) {
+                bool sent_ack = (resp->type == FRAME_TYPE_ACK);
+                if (ch_cfg.is_bsc) bsc(resp, resp_size, ch_cfg.ber);
+                else ge_transmit_bit(&ch, resp, resp_size);
+
+                bool resp_ok = verify_frame(resp, crc_type, resp_size);
+                if (!resp_ok && sent_ack) stats.corrupted_ack_frames++;
+                if (resp_ok && resp->type == FRAME_TYPE_ACK && resp->seq_number == cur_seq) {
+                    acked[s] = true;
+                }
+                free(resp);
+            }
+
+            if (!acked[s]) {
+                stats.retransmissions++;
+                printf("  [NADAJNIK SR] Brak poprawnego ACK dla seq=%u -> retransmisja\n", cur_seq);
             }
         }
 
-        for (size_t i = 0; i < count; i++) {
-            if (out_file && win_len[i] > 0) {
-                fwrite(win_buf + i * payload_size, 1, win_len[i], out_file);
+        // 3. Przesun okno nadajnika o potwierdzone ramki z poczatku
+        while (tx_base < tx_next && acked[tx_base % win]) tx_base++;
+
+        // 4. Zabezpieczenie symulacji: jesli przeklamana odpowiedz przeszla CRC jako ACK,
+        // nadajnik nigdy nie ponowi tej ramki. Zamiast zawiesic sie, odbiornik zapisuje
+        // w jej miejsce zera - compare_files_by_frames policzy ja jako bledna.
+        while (rx_base < tx_base) {
+            size_t r = rx_base % win;
+            if (!rx_got[r]) {
+                memset(rx_buf + r * payload_size, 0, tx_len[r]);
+                rx_len[r] = tx_len[r];
             }
+            if (out_file) fwrite(rx_buf + r * payload_size, 1, rx_len[r], out_file);
+            rx_got[r] = false;
+            rx_base++;
         }
-        base_seq += (uint16_t)count;
     }
 
-    free(win_buf);
-    free(win_len);
+cleanup:
+    free(tx_buf);
+    free(tx_len);
     free(acked);
+    free(rx_buf);
+    free(rx_len);
+    free(rx_got);
     return stats;
 }
 
  ArqStats Go_Back_N(FILE *in_file, FILE *out_file, size_t payload_size, uint8_t crc_type, ChannelConfig ch_cfg) {
     ArqStats stats = {0, 0, 0, 0};
-size_t window_size = ch_cfg.windowsize;
+    size_t window_size = ch_cfg.windowsize;
+    if (window_size == 0) window_size = 1;
+    if (window_size > 32767) window_size = 32767;
     // Bufor cykliczny okna nadajnika (przechowuje surowe dane na wypadek retransmisji)
     uint8_t **win_buf = malloc(window_size * sizeof(uint8_t *));
     uint16_t *win_len = malloc(window_size * sizeof(uint16_t));
-    for (size_t i = 0; i < window_size; i++) {
+    bool alloc_ok = win_buf && win_len;
+    for (size_t i = 0; win_buf && i < window_size; i++) {
         win_buf[i] = malloc(payload_size);
+        if (!win_buf[i]) alloc_ok = false;
+    }
+    if (!alloc_ok) {
+        printf("Blad alokacji buforow w Go_Back_N\n");
+        for (size_t i = 0; win_buf && i < window_size; i++) free(win_buf[i]);
+        free(win_buf);
+        free(win_len);
+        return stats;
     }
 
     GilbertElliottChannel ch = ge_init(ch_cfg);
 
-    uint16_t base = 0;            // Najstarsza niepotwierdzona ramka w oknie
-    uint16_t next_seq = 0;        // Kolejny numer sekwencyjny do wysłania
-    uint16_t highest_read = 0;    // Ile ramek wczytano już z pliku do bufora
+    // Liczniki pelne (size_t); w ramce leci tylko 16 mlodszych bitow
+    size_t base = 0;              // Najstarsza niepotwierdzona ramka w oknie
+    size_t next_seq = 0;          // Kolejny numer sekwencyjny do wysłania
+    size_t highest_read = 0;      // Ile ramek wczytano już z pliku do bufora
     uint16_t rx_expected_seq = 0; // Czego oczekuje odbiornik
     bool eof_reached = false;
 
@@ -271,7 +343,7 @@ size_t window_size = ch_cfg.windowsize;
             if (next_seq < highest_read) {
                 size_t slot = next_seq % window_size;
                 size_t frame_size = get_frame_total_size(win_len[slot], crc_type);
-                FrameDynamic *tx_frame = create_frame(FRAME_TYPE_DATA, next_seq, win_buf[slot], win_len[slot], crc_type);
+                FrameDynamic *tx_frame = create_frame(FRAME_TYPE_DATA, (uint16_t)next_seq, win_buf[slot], win_len[slot], crc_type);
 
                 stats.frames_sent++;
 
@@ -298,12 +370,24 @@ size_t window_size = ch_cfg.windowsize;
                     }
 
                     // Odbiór potwierdzenia: przesuwamy okno (base) i resetujemy timer
-                    if (verify_frame(response, crc_type, resp_size) &&
-                        response->type == FRAME_TYPE_ACK &&
-                        response->seq_number >= base) {
-                        base = response->seq_number + 1;
+                    bool resp_ok = verify_frame(response, crc_type, resp_size);
+                    // o ile ramek za base jest potwierdzana ramka (modulo 65536)
+                    uint16_t ahead = (uint16_t)(response->seq_number - (uint16_t)base);
+                    if (resp_ok && response->type == FRAME_TYPE_ACK && ahead <= next_seq - base) {
+                        base += (size_t)ahead + 1;
                         timer = 0; // Nowa ramka na początku okna -> zerujemy timer
-                    } else if (response->type == FRAME_TYPE_ACK) {
+
+                        // Falszywy ACK: nadajnik przeskoczyl ramke, ktorej odbiornik nie ma.
+                        // Zapisujemy zera, zeby nie zawiesic symulacji.
+                        uint16_t gap = (uint16_t)((uint16_t)base - rx_expected_seq);
+                        while (gap >= 1 && gap <= 32767) {
+                            size_t s = (base - gap) % window_size;
+                            memset(win_buf[s], 0, win_len[s]);
+                            if (out_file) fwrite(win_buf[s], 1, win_len[s], out_file);
+                            rx_expected_seq++;
+                            gap--;
+                        }
+                    } else if (!resp_ok) {
                         stats.corrupted_ack_frames++;
                     }
 
