@@ -5,6 +5,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+
+static double los_uniform(void) {
+    double m = (double)RAND_MAX + 1.0;
+    double hi = (double)rand();
+    double lo = (double)rand();
+    return (hi * m + lo) / (m * m);
+}
 
 typedef enum {
     STATE_G = 0,
