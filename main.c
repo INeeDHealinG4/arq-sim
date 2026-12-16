@@ -12,7 +12,7 @@ int main(void) {
     printf("Start\n");
 
     //Parametry
-    size_t target_frame_size = 32; //Rozmiar paczki danych w bajtach
+    size_t target_frame_size = 128; //Rozmiar paczki danych w bajtach
     const char *input_file = "dane.bin"; //Nazwa pliku wejściowego
     uint8_t crc_type = 8; //Wybór typu CRC
     double ber = 0.0001; //szans na błąd w kanale BSC
