@@ -57,7 +57,9 @@ FrameDynamic* receiver_process(const FrameDynamic *incoming, size_t total_size, 
     }
 
     // 3. Duplikat ramki (gdy poprzedni ACK uległ przekłamaniu w kanale powrotnym)
-    if (incoming->type == FRAME_TYPE_DATA && incoming->seq_number < *expected_seq) {
+    // Odleglosc liczona modulo 65536, zeby dzialalo tez po przekreceniu licznika
+    uint16_t behind = (uint16_t)(*expected_seq - incoming->seq_number);
+    if (incoming->type == FRAME_TYPE_DATA && behind >= 1 && behind <= 32767) {
         printf("  [ODBIORNIK] Duplikat seq=%u (poprzedni ACK uszkodzony). Ponawiam ACK.\n", incoming->seq_number);
         return create_frame(FRAME_TYPE_ACK, incoming->seq_number, NULL, 0, crc_type);
     }
